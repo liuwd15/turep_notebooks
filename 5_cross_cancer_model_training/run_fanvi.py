@@ -20,7 +20,7 @@ import imblearn.metrics as ibmetrics
 from turep import FANVI
 
 
-def setup_environment(gpu_id: str = "2"):
+def setup_environment(gpu_id: str = "0"):
     """Setup CUDA environment."""
     os.environ["CUDA_VISIBLE_DEVICES"] = gpu_id
 
@@ -92,7 +92,7 @@ def compute_metrics(label_true: pd.Series, score_pred: pd.Series, label_pred: pd
 
 
 def train_scvi_model(adata: ad.AnnData, cancer_test: str, training_input: str, gene_column: str, use_arches: bool = False,
-                     n_latent: int = 30, n_epochs: int = 50, batch_key: str = 'cancer', save_dir: str = 'scvi_save') -> scvi.model.SCVI:
+                     n_latent: int = 30, n_epochs: int = 50, random_seed: int = 0, batch_key: str = 'cancer', save_dir: str = 'scvi_save') -> scvi.model.SCVI:
     """
     Train SCVI model for given cancer type.
     
@@ -121,15 +121,22 @@ def train_scvi_model(adata: ad.AnnData, cancer_test: str, training_input: str, g
     # Extract filename from training_input path for save path
     training_filename = Path(training_input).stem
     if not use_arches:
-        save_path = Path(save_dir) / f'scvi_tr_{training_filename}_{gene_column}_{cancer_test}_{n_epochs}epoch'
+        save_path = Path(save_dir) / f'revision_scvi_tr_logFC0.3_{training_filename}_{gene_column}_{cancer_test}_{n_epochs}epoch_seed{random_seed}'
     else:
-        save_path = Path(save_dir) / f'scvi_tr_{training_filename}_{gene_column}_{cancer_test}_{n_epochs}epoch_noquery'
+        save_path = Path(save_dir) / f'revision_scvi_tr_logFC0.3_{training_filename}_{gene_column}_{cancer_test}_{n_epochs}epoch_seed{random_seed}_noquery'
     if not save_path.exists():
-        print(f"Training SCVI model for predicting cancer type: {cancer_test}")
-        scvi.model.SCVI.setup_anndata(adata, labels_key='reactive', batch_key=batch_key)
-        scvi_model = scvi.model.SCVI(adata, n_latent=n_latent, use_observed_lib_size=False)
-        scvi_model.train(n_epochs)
-        scvi_model.save(str(save_path), overwrite=True, save_anndata=True)
+        try:
+            print(f"Training SCVI model for predicting cancer type: {cancer_test}")
+            scvi.model.SCVI.setup_anndata(adata, labels_key='reactive', batch_key=batch_key)
+            scvi_model = scvi.model.SCVI(adata, n_latent=n_latent, use_observed_lib_size=False)
+            scvi_model.train(n_epochs)
+            scvi_model.save(str(save_path), overwrite=True, save_anndata=True)
+        except:
+            print(f"Training SCVI model for predicting cancer type: {cancer_test}")
+            scvi.model.SCVI.setup_anndata(adata, labels_key='reactive', batch_key=batch_key)
+            scvi_model = scvi.model.SCVI(adata, n_latent=n_latent, use_observed_lib_size=False)
+            scvi_model.train(n_epochs, plan_kwargs={"lr": 0.0001})
+            scvi_model.save(str(save_path), overwrite=True, save_anndata=True)
     else:
         print(f"Loading existing SCVI model for predicting cancer type: {cancer_test}")
         scvi_model = scvi.model.SCVI.load(str(save_path), adata=adata)
@@ -140,11 +147,13 @@ def train_scvi_model(adata: ad.AnnData, cancer_test: str, training_input: str, g
 def train_fanvi_models(scvi_model: scvi.model.SCVI, 
                        adata_query: ad.AnnData, 
                        label_true: pd.Series, 
+                       training_input: str,
                        cancer_test: str, 
                        gene_column: str,
                        use_arches: bool = False,
                        save_arches: bool = False,
                        use_expansion: bool = False,
+                       random_seed: int = 0,
                        gamma_values: List[int] = [2, 3, 4],
                        alpha_values: List[float] = [1.0, 1.0],
                        fanvi_epochs: List[int] = [10, 20, 30],
@@ -160,6 +169,8 @@ def train_fanvi_models(scvi_model: scvi.model.SCVI,
         Query data for prediction
     label_true : pd.Series
         True labels for evaluation
+    training_input : str
+        Path to training data (used in save path naming)
     cancer_test : str
         Cancer type being tested
     use_arches : bool, optional
@@ -202,17 +213,24 @@ def train_fanvi_models(scvi_model: scvi.model.SCVI,
                 label_pred = fanvi_model.predict(adata_query)
                 score_pred = fanvi_model.predict(adata_query, soft=True).iloc[:, 1]
             else:
-                FANVI.prepare_query_anndata(adata_query, fanvi_model)
-                arches_model = FANVI.load_query_data(adata_query, fanvi_model)
-                arches_model.train(arches_epochs, plan_kwargs={"weight_decay": 0.0})
+                try:
+                    FANVI.prepare_query_anndata(adata_query, fanvi_model)
+                    arches_model = FANVI.load_query_data(adata_query, fanvi_model)
+                    arches_model.train(arches_epochs, plan_kwargs={"weight_decay": 0.0})
+                except:
+                    FANVI.prepare_query_anndata(adata_query, fanvi_model)
+                    arches_model = FANVI.load_query_data(adata_query, fanvi_model)
+                    arches_model.train(arches_epochs, plan_kwargs={"weight_decay": 0.0, "lr": 0.0001})
                 label_pred = arches_model.predict(adata_query)
                 score_pred = arches_model.predict(adata_query, soft=True).iloc[:,1]
                 if save_arches:
                     # Save ARCHES model
+                    # Extract filename from training_input path for save path
+                    training_filename = Path(training_input).stem
                     if use_expansion:
-                        arches_save_path = Path('scvi_save') / f'fanvi_tr_arches_{cancer_test}_epoch{epoch_num}_gamma{gamma_i}_alpha{"_".join(map(str, alpha_values))}_expansion_{gene_column}'
+                        arches_save_path = Path('scvi_save') / f'revision_fanvi_tr_arches_logFC0.3_{training_filename}_{cancer_test}_epoch{epoch_num}_gamma{gamma_i}_alpha{"_".join(map(str, alpha_values))}_expansion_{gene_column}_seed{random_seed}'
                     else:
-                        arches_save_path = Path('scvi_save') / f'fanvi_tr_arches_{cancer_test}_epoch{epoch_num}_gamma{gamma_i}_alpha{"_".join(map(str, alpha_values))}_{gene_column}'
+                        arches_save_path = Path('scvi_save') / f'revision_fanvi_tr_arches_logFC0.3_{training_filename}_{cancer_test}_epoch{epoch_num}_gamma{gamma_i}_alpha{"_".join(map(str, alpha_values))}_{gene_column}_seed{random_seed}'
                     arches_model.save(str(arches_save_path), overwrite=True, save_anndata=True)
             
             # Compute metrics
@@ -236,6 +254,7 @@ def run_cross_validation(adata_train: ad.AnnData,
                         gene_column: str,
                         use_arches: bool = False,
                         cancer_types: List[str] = None,
+                        random_seed: int = 0,
                         scvi_config: Dict[str, Any] = None,
                         fanvi_config: Dict[str, Any] = None) -> pd.DataFrame:
     """
@@ -282,6 +301,8 @@ def run_cross_validation(adata_train: ad.AnnData,
         adata_ref.obs['label_save'] = adata_ref.obs.reactive.copy()
         
         adata_query = adata_test[adata_test.obs.cancer == cancer_test_i].copy()
+        if cancer_test_i == 'GIC':
+            adata_query.X = np.round(adata_query.X / 100)
         adata_query.obs['label_save'] = adata_query.obs.reactive.copy()
         label_true = adata_query.obs['reactive']
         adata_query.obs['reactive'] = 'unknown'  # Set label to unknown
@@ -291,13 +312,13 @@ def run_cross_validation(adata_train: ad.AnnData,
         
         # Train SCVI model
         if not use_arches:
-            scvi_model = train_scvi_model(adata, cancer_test_i, training_input, gene_column, **scvi_config)
+            scvi_model = train_scvi_model(adata, cancer_test_i, training_input, gene_column, random_seed=random_seed, **scvi_config)
         else:
-            scvi_model = train_scvi_model(adata_ref, cancer_test_i, training_input, gene_column, use_arches=True, **scvi_config)
+            scvi_model = train_scvi_model(adata_ref, cancer_test_i, training_input, gene_column, use_arches=True, random_seed=random_seed, **scvi_config)
         
         # Train FANVI models and collect metrics
         cancer_metrics = train_fanvi_models(
-            scvi_model, adata_query, label_true, cancer_test_i, gene_column, use_arches=use_arches, **fanvi_config
+            scvi_model, adata_query, label_true, training_input, cancer_test_i, gene_column, use_arches=use_arches, random_seed=random_seed, **fanvi_config
         )
         metrics_list.extend(cancer_metrics)
     
@@ -343,6 +364,8 @@ def main():
                        help='Use clonal expansion information during FANVI training')
     parser.add_argument('--save_arches', action='store_true',
                        help='Save ARCHES models during training')
+    parser.add_argument('--seed', type=int, default=0,
+                       help='Random seed')
     
     args = parser.parse_args()
     
@@ -373,6 +396,11 @@ def main():
         'save_arches': args.save_arches,
         'use_expansion': args.use_expansion
     }
+
+    np.random.seed(args.seed)
+    scvi.settings.seed = args.seed
+
+    print(args.cancer_types)
     
     # Run cross-validation
     print("Starting cross-validation...")
@@ -382,6 +410,7 @@ def main():
     	args.gene_column,
         args.use_arches,
         args.cancer_types,
+        args.seed,
         scvi_config, fanvi_config
     )
     metrics_df['training_input'] = Path(args.training_input)
